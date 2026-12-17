@@ -2996,9 +2996,9 @@ impl Parser {
         if fh.primary_ref_frame == PRIMARY_REF_NONE {
             // setup_past_independence()
             #[allow(clippy::needless_range_loop)]
-            for ref_frame in ReferenceFrameType::Last as usize..ReferenceFrameType::AltRef as usize
+            for ref_frame in ReferenceFrameType::Last as usize..=ReferenceFrameType::AltRef as usize
             {
-                for i in 0..5 {
+                for i in 0..6 {
                     prev_gm_params[ref_frame][i] =
                         if i % 3 == 2 { 1 << WARPEDMODEL_PREC_BITS } else { 0 }
                 }
@@ -4052,7 +4052,30 @@ mod tests {
     use crate::bitstream_utils::IvfIterator;
     use crate::codec::av1::parser::{ObuAction, Parser, StreamFormat};
 
-    use super::ObuType;
+    use super::{FrameHeaderObu, ObuType, ReferenceFrameType, WarpModelType, PRIMARY_REF_NONE};
+    use crate::codec::av1::reader::Reader;
+
+    #[test]
+    fn independent_global_motion_initializes_every_affine_predictor() {
+        let mut parser = Parser::default();
+        let mut header =
+            FrameHeaderObu { primary_ref_frame: PRIMARY_REF_NONE, ..Default::default() };
+        // For all seven references: AFFINE (100), followed by six zero
+        // subexp values (0000). A zero value retains the identity predictor.
+        let mut bytes = vec![0_u8; (7_usize * (3 + 6 * 4)).div_ceil(8)];
+        for reference in 0..7 {
+            let bit = reference * (3 + 6 * 4);
+            bytes[bit / 8] |= 1 << (7 - bit % 8);
+        }
+        parser.parse_global_motion_params(&mut Reader::new(&bytes), &mut header).unwrap();
+
+        for reference in ReferenceFrameType::Last as usize..=ReferenceFrameType::AltRef as usize {
+            let motion = &header.global_motion_params;
+            assert_eq!(motion.gm_type[reference], WarpModelType::Affine);
+            assert_eq!(motion.gm_params[reference], [0, 0, 1 << 16, 0, 0, 1 << 16]);
+            assert!(motion.warp_valid[reference]);
+        }
+    }
 
     /// Same as test-25fps.av1.ivf from Chromium
     const STREAM_TEST_25_FPS: &[u8] = include_bytes!("test_data/test-25fps.ivf.av1");
