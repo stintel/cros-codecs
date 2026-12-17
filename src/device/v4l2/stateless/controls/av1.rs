@@ -90,6 +90,7 @@ use v4l2r::bindings::V4L2_CID_STATELESS_AV1_SEQUENCE;
 use v4l2r::bindings::V4L2_CID_STATELESS_AV1_TILE_GROUP_ENTRY;
 use v4l2r::controls::AsV4l2ControlSlice;
 
+use crate::codec::av1::parser::BitDepth;
 use crate::codec::av1::parser::CdefParams;
 use crate::codec::av1::parser::FrameHeaderObu;
 use crate::codec::av1::parser::GlobalMotionParams;
@@ -99,6 +100,16 @@ use crate::codec::av1::parser::QuantizationParams;
 use crate::codec::av1::parser::SegmentationParams;
 use crate::codec::av1::parser::SequenceHeaderObu;
 use crate::codec::av1::parser::Tile;
+
+fn initialized_payload_bytes<T>(value: &T) -> Vec<u8> {
+    // SAFETY: these bindgen payloads are plain C data initialized from a
+    // zeroed `Default` value and then populated field by field. The returned
+    // vector owns its copy and cannot outlive `value`.
+    unsafe {
+        std::slice::from_raw_parts(std::ptr::from_ref(value).cast::<u8>(), std::mem::size_of::<T>())
+            .to_vec()
+    }
+}
 
 // v4l2r does not have V4L2_AV1_SEG_LVL_MAX
 //use v4l2r::bindings::V4L2_AV1_SEG_LVL_MAX;
@@ -148,7 +159,7 @@ impl V4l2CtrlAv1FilmGrainParams {
         self.handle.num_y_points = fg.num_y_points;
         self.handle
             .point_y_value
-            .copy_from_slice(&fg.point_y_scaling[0..V4L2_AV1_MAX_NUM_Y_POINTS as usize]);
+            .copy_from_slice(&fg.point_y_value[0..V4L2_AV1_MAX_NUM_Y_POINTS as usize]);
         self.handle
             .point_y_scaling
             .copy_from_slice(&fg.point_y_scaling[0..V4L2_AV1_MAX_NUM_Y_POINTS as usize]);
@@ -186,6 +197,10 @@ impl V4l2CtrlAv1FilmGrainParams {
         self.handle.cr_offset = fg.cr_offset;
         self
     }
+
+    pub fn payload_bytes(&self) -> Vec<u8> {
+        initialized_payload_bytes(&self.handle)
+    }
 }
 
 #[derive(Default)]
@@ -206,10 +221,6 @@ impl V4l2CtrlAv1FrameParams {
         self.handle.tile_info.context_update_tile_id = tile_info.context_update_tile_id as u8;
         self.handle.tile_info.tile_cols = tile_info.tile_cols as u8;
         self.handle.tile_info.tile_rows = tile_info.tile_rows as u8;
-        self.handle
-            .tile_info
-            .mi_col_starts
-            .copy_from_slice(&tile_info.mi_col_starts[0..(V4L2_AV1_MAX_TILE_COLS + 1) as usize]);
         self.handle
             .tile_info
             .mi_col_starts
@@ -307,7 +318,7 @@ impl V4l2CtrlAv1FrameParams {
     }
 
     pub fn set_cdef_params(&mut self, cdef: &CdefParams) -> &mut Self {
-        self.handle.cdef.damping_minus_3 = cdef.cdef_damping as u8;
+        self.handle.cdef.damping_minus_3 = cdef.cdef_damping.saturating_sub(3) as u8;
         self.handle.cdef.bits = cdef.cdef_bits as u8;
         for i in 0..V4L2_AV1_CDEF_MAX as usize {
             self.handle.cdef.y_pri_strength[i] = cdef.cdef_y_pri_strength[i] as u8;
@@ -332,8 +343,10 @@ impl V4l2CtrlAv1FrameParams {
         self.handle.loop_restoration.lr_unit_shift = loop_restoration.lr_unit_shift;
         self.handle.loop_restoration.lr_uv_shift = loop_restoration.lr_uv_shift;
         for i in 0..V4L2_AV1_NUM_PLANES_MAX as usize {
-            self.handle.loop_restoration.frame_restoration_type[i] = 1;
-            self.handle.loop_restoration.loop_restoration_size[i] = 1;
+            self.handle.loop_restoration.frame_restoration_type[i] =
+                loop_restoration.frame_restoration_type[i] as u32;
+            self.handle.loop_restoration.loop_restoration_size[i] =
+                u32::from(loop_restoration.loop_restoration_size[i]);
         }
         self
     }
@@ -408,7 +421,7 @@ impl V4l2CtrlAv1FrameParams {
         if hdr.reduced_tx_set {
             self.handle.flags |= V4L2_AV1_FRAME_FLAG_REDUCED_TX_SET;
         }
-        if hdr.skip_mode_present {
+        if hdr.skip_mode_frame != [0; 2] {
             self.handle.flags |= V4L2_AV1_FRAME_FLAG_SKIP_MODE_ALLOWED;
         }
         if hdr.skip_mode_present {
@@ -439,13 +452,25 @@ impl V4l2CtrlAv1FrameParams {
         self.handle
             .order_hints
             .copy_from_slice(&hdr.order_hints[0..V4L2_AV1_TOTAL_REFS_PER_FRAME as usize]);
+        self.handle
+            .ref_frame_idx
+            .copy_from_slice(&hdr.ref_frame_idx.map(|index| i8::try_from(index).unwrap_or(-1)));
+        self.handle.refresh_frame_flags = hdr.refresh_frame_flags as u8;
         self
+    }
+
+    pub fn set_reference_frame_timestamps(&mut self, timestamps: [u64; 8]) -> &mut Self {
+        self.handle.reference_frame_ts = timestamps;
+        self
+    }
+
+    pub fn payload_bytes(&self) -> Vec<u8> {
+        initialized_payload_bytes(&self.handle)
     }
 }
 
 #[derive(Default)]
 pub struct V4l2CtrlAv1SequenceParams {
-    #[allow(dead_code)]
     handle: v4l2_ctrl_av1_sequence,
 }
 
@@ -516,16 +541,23 @@ impl V4l2CtrlAv1SequenceParams {
         }
         self.handle.seq_profile = hdr.seq_profile as u8;
         self.handle.order_hint_bits = hdr.order_hint_bits as u8;
-        self.handle.bit_depth = hdr.bit_depth as u8;
+        self.handle.bit_depth = match hdr.bit_depth {
+            BitDepth::Depth8 => 8,
+            BitDepth::Depth10 => 10,
+            BitDepth::Depth12 => 12,
+        };
         self.handle.max_frame_width_minus_1 = hdr.max_frame_width_minus_1;
         self.handle.max_frame_height_minus_1 = hdr.max_frame_height_minus_1;
         self
+    }
+
+    pub fn payload_bytes(&self) -> Vec<u8> {
+        initialized_payload_bytes(&self.handle)
     }
 }
 
 #[derive(Default)]
 pub struct V4l2CtrlAv1TileGroupEntryParams {
-    #[allow(dead_code)]
     handle: v4l2_ctrl_av1_tile_group_entry,
 }
 
@@ -539,6 +571,16 @@ impl V4l2CtrlAv1TileGroupEntryParams {
         self.handle.tile_row = tg.tile_row;
         self.handle.tile_col = tg.tile_col;
         self
+    }
+
+    pub fn offset_by(&mut self, bytes: u32) -> Result<&mut Self, &'static str> {
+        self.handle.tile_offset =
+            self.handle.tile_offset.checked_add(bytes).ok_or("AV1 tile offset overflow")?;
+        Ok(self)
+    }
+
+    pub fn payload_bytes(&self) -> Vec<u8> {
+        initialized_payload_bytes(&self.handle)
     }
 }
 

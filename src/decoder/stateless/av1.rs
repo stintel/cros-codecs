@@ -79,6 +79,22 @@ pub trait StatelessAV1DecoderBackend:
     /// operations for `picture`. At this point, `decode_tile` has been called
     /// for all tiles.
     fn submit_picture(&mut self, picture: Self::Picture) -> StatelessBackendResult<Self::Handle>;
+
+    /// Creates an output handle for a `show_existing_frame` presentation.
+    ///
+    /// Backends whose handles carry presentation-specific state can override
+    /// this to retain the referenced decoded picture while assigning the new
+    /// input timestamp. The default preserves the historical clone behavior.
+    fn show_existing_picture(
+        &mut self,
+        handle: &Self::Handle,
+        _timestamp: u64,
+    ) -> StatelessBackendResult<Self::Handle>
+    where
+        Self::Handle: Clone,
+    {
+        Ok(handle.clone())
+    }
 }
 
 /// State of the picture being currently decoded.
@@ -247,7 +263,10 @@ where
                 }
                 (handle, header)
             }
-            Some(CurrentPicState::ShowExistingFrame { header, handle }) => (handle, header),
+            Some(CurrentPicState::ShowExistingFrame { header, handle }) => {
+                let output = self.backend.show_existing_picture(&handle, timestamp)?;
+                (output, header)
+            }
             None => return Err(anyhow!("Broken stream: no picture to submit")),
         };
 
