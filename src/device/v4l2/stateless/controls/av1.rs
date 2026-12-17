@@ -352,6 +352,7 @@ impl V4l2CtrlAv1FrameParams {
     }
 
     pub fn set_global_motion_params(&mut self, global_motion: &GlobalMotionParams) -> &mut Self {
+        self.handle.global_motion.invalid = 0;
         for i in 0..V4L2_AV1_TOTAL_REFS_PER_FRAME as usize {
             if global_motion.is_global[i] {
                 self.handle.global_motion.flags[i] |= V4L2_AV1_GLOBAL_MOTION_FLAG_IS_GLOBAL as u8;
@@ -365,7 +366,7 @@ impl V4l2CtrlAv1FrameParams {
             }
             self.handle.global_motion.type_[i] = global_motion.gm_type[i] as u32;
             self.handle.global_motion.params[i].copy_from_slice(&global_motion.gm_params[i][0..6]);
-            self.handle.global_motion.invalid |= (global_motion.warp_valid[i] as u8) << i;
+            self.handle.global_motion.invalid |= (!global_motion.warp_valid[i] as u8) << i;
         }
         self
     }
