@@ -487,6 +487,9 @@ impl<T: Clone> Dpb<T> {
 
     /// Bumps the DPB if needed. DPB bumping is described on C.4.5.3.
     pub fn bump_as_needed(&mut self, current_pic: &PictureData) -> Vec<Option<T>> {
+        // Adaptive reference marking can free already-output pictures. Reclaim
+        // their slots before deciding whether another picture needs output.
+        self.remove_unused();
         let mut pics = vec![];
         while self.needs_bumping(current_pic) && self.len() >= self.max_num_reorder_frames {
             match self.bump() {
