@@ -216,6 +216,7 @@ impl PictureData {
             delta_pic_order_cnt1,
             pic_num: i32::from(pic_num),
             frame_num: u32::from(hdr.frame_num),
+            type_: hdr.slice_type,
             nal_ref_idc: nalu_hdr.ref_idc,
             is_idr,
             reference,
