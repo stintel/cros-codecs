@@ -161,6 +161,10 @@ impl<T> RefPicSet<T>
 where
     T: Clone,
 {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
     /// Returns short-term references before the current picture in RPS order.
     pub fn short_term_current_before(&self) -> &[Option<DpbEntry<T>>] {
         &self.ref_pic_set_st_curr_before[..self.num_poc_st_curr_before]
@@ -778,15 +782,7 @@ where
             pic.ref_pic_lists = Default::default();
         }
 
-        self.codec.rps.ref_pic_set_lt_curr = Default::default();
-        self.codec.rps.ref_pic_set_st_curr_after = Default::default();
-        self.codec.rps.ref_pic_set_st_curr_before = Default::default();
-
-        self.codec.rps.num_poc_lt_curr = Default::default();
-        self.codec.rps.num_poc_lt_foll = Default::default();
-        self.codec.rps.num_poc_st_curr_after = Default::default();
-        self.codec.rps.num_poc_st_curr_before = Default::default();
-        self.codec.rps.num_poc_st_foll = Default::default();
+        self.codec.rps.clear();
     }
 
     /// Bumps the DPB if needed.
@@ -1239,9 +1235,14 @@ where
 #[cfg(test)]
 pub mod tests {
 
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use crate::bitstream_utils::NalIterator;
+    use crate::codec::h265::dpb::DpbEntry;
     use crate::codec::h265::parser::Nalu;
-    use crate::decoder::stateless::h265::H265;
+    use crate::codec::h265::picture::PictureData;
+    use crate::decoder::stateless::h265::{RefPicSet, H265};
     use crate::decoder::stateless::tests::test_decode_stream;
     use crate::decoder::stateless::tests::TestStream;
     use crate::decoder::stateless::StatelessDecoder;
@@ -1270,6 +1271,30 @@ pub mod tests {
             false,
             false,
         );
+    }
+
+    #[test]
+    fn clearing_reference_picture_set_drops_following_handles() {
+        let short_term = Rc::new(());
+        let long_term = Rc::new(());
+        let mut references = RefPicSet::<Rc<()>>::default();
+        references.num_poc_st_foll = 1;
+        references.ref_pic_set_st_foll[0] =
+            Some(DpbEntry(Rc::new(RefCell::new(PictureData::default())), Rc::clone(&short_term)));
+        references.num_poc_lt_foll = 1;
+        references.ref_pic_set_lt_foll[0] =
+            Some(DpbEntry(Rc::new(RefCell::new(PictureData::default())), Rc::clone(&long_term)));
+        assert_eq!(Rc::strong_count(&short_term), 2);
+        assert_eq!(Rc::strong_count(&long_term), 2);
+
+        references.clear();
+
+        assert_eq!(references.num_poc_st_foll, 0);
+        assert_eq!(references.num_poc_lt_foll, 0);
+        assert!(references.ref_pic_set_st_foll.iter().all(Option::is_none));
+        assert!(references.ref_pic_set_lt_foll.iter().all(Option::is_none));
+        assert_eq!(Rc::strong_count(&short_term), 1);
+        assert_eq!(Rc::strong_count(&long_term), 1);
     }
 
     /// A 64x64 progressive byte-stream encoded I-frame to make it easier to
