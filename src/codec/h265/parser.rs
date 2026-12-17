@@ -1706,9 +1706,9 @@ pub struct SliceHeader {
     /// offset in bytes, and is represented by offset_len_minus1 plus 1 bits.
     /// The slice segment data that follow the slice segment header consists of
     /// num_entry_point_offsets + 1 subsets, with subset index values ranging
-    /// from 0 to num_entry_point_offsets, inclusive. See the specification for
-    /// more details.
-    pub entry_point_offset_minus1: [u32; 32],
+    /// from 0 to num_entry_point_offsets, inclusive. The vector has exactly
+    /// `num_entry_point_offsets` entries. See the specification for details.
+    pub entry_point_offset_minus1: Vec<u32>,
     /// Same as NumPicTotalCurr in the specification.
     pub num_pic_total_curr: u32,
     // Size of slice_header() in bits.
@@ -1807,7 +1807,8 @@ impl<'a> Slice<'a> {
             let segment_address = self.header.segment_address;
 
             let offset_len_minus1 = self.header.offset_len_minus1;
-            let entry_point_offset_minus1 = self.header.entry_point_offset_minus1;
+            let entry_point_offset_minus1 =
+                std::mem::take(&mut self.header.entry_point_offset_minus1);
             let num_pic_total_curr = self.header.num_pic_total_curr;
             let header_bit_size = self.header.header_bit_size;
             let n_emulation_prevention_bytes = self.header.n_emulation_prevention_bytes;
@@ -4093,10 +4094,9 @@ impl Parser {
             hdr.num_entry_point_offsets = r.read_ue_max(max)?;
             if hdr.num_entry_point_offsets > 0 {
                 hdr.offset_len_minus1 = r.read_ue_max(31)?;
-                for i in 0..hdr.num_entry_point_offsets as usize {
-                    let num_bits = usize::from(hdr.offset_len_minus1 + 1);
-                    hdr.entry_point_offset_minus1[i] = r.read_bits(num_bits)?;
-                }
+                let num_bits = usize::from(hdr.offset_len_minus1 + 1);
+                hdr.entry_point_offset_minus1 =
+                    parse_entry_point_offsets(&mut r, hdr.num_entry_point_offsets, num_bits)?;
             }
         }
 
@@ -4138,6 +4138,23 @@ impl Parser {
     }
 }
 
+fn parse_entry_point_offsets(
+    reader: &mut BitReader,
+    count: u32,
+    num_bits: usize,
+) -> Result<Vec<u32>, String> {
+    let count = usize::try_from(count)
+        .map_err(|_| "HEVC entry-point offset count does not fit usize".to_owned())?;
+    let mut offsets = Vec::new();
+    offsets
+        .try_reserve_exact(count)
+        .map_err(|error| format!("failed to allocate {count} HEVC entry-point offsets: {error}"))?;
+    for _ in 0..count {
+        offsets.push(reader.read_bits(num_bits)?);
+    }
+    Ok(offsets)
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -4162,6 +4179,19 @@ mod tests {
         include_bytes!("test_data/test-25fps-h265-slice-data-0.bin");
     const STREAM_TEST_25_FPS_SLICE_1: &[u8] =
         include_bytes!("test_data/test-25fps-h265-slice-data-1.bin");
+
+    #[test]
+    fn entry_point_offsets_are_not_limited_to_thirty_two() {
+        let data = [0xaa; 5];
+        let mut reader = super::BitReader::new(&data, false);
+
+        let offsets = super::parse_entry_point_offsets(&mut reader, 33, 1)
+            .expect("33 valid entry-point offsets must be retained");
+
+        assert_eq!(offsets.len(), 33);
+        assert_eq!(&offsets[..8], &[1, 0, 1, 0, 1, 0, 1, 0]);
+        assert_eq!(offsets[32], 1);
+    }
 
     fn dispatch_parse_call(parser: &mut Parser, nalu: Nalu<NaluHeader>) -> Result<(), String> {
         match nalu.header.type_ {
