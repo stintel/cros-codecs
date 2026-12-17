@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 use std::ffi::c_char;
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -95,7 +96,7 @@ pub fn find_media_device(cap: &Capability) -> Option<PathBuf> {
             // SAFETY: This should be safe, as the `media_ioc_device_info` ioctl is called with
             //  `media_device` - a valid file descriptor  and `media_device_info` - a valid pointer
             //  to `MediaDeviceInfo` struct.
-            match media_ioc_device_info(media_device, &mut media_device_info) {
+            match media_ioc_device_info(media_device.as_raw_fd(), &mut media_device_info) {
                 Ok(_) => Some(media_device_info),
                 Err(_) => None,
             }

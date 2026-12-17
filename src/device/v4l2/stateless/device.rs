@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::thread::sleep;
@@ -35,7 +35,7 @@ use crate::Resolution;
 //TODO: handle DRC at runtime
 struct DeviceHandle<V: VideoFrame> {
     video_device: Arc<VideoDevice>,
-    media_device: RawFd,
+    media_device: OwnedFd,
     output_queue: V4l2OutputQueue,
     capture_queue: V4l2CaptureQueue<V>,
     requests: HashMap<u64, Weak<RefCell<V4l2Request<V>>>>,
