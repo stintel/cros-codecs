@@ -121,9 +121,13 @@ impl<T: Clone> Dpb<T> {
         let highest_tid = sps.max_sub_layers_minus1;
         let max_num_reorder_pics = sps.max_num_reorder_pics[usize::from(highest_tid)];
         let max_latency_increase_plus1 = sps.max_latency_increase_plus1[usize::from(highest_tid)];
-        let pic_over_max_latency = self.pictures().find(|pic| {
-            pic.needed_for_output && pic.pic_latency_cnt >= i32::from(max_latency_increase_plus1)
-        });
+        // H.265 7.4.3.2.1: the signalled increase is relative to the
+        // reordering allowance, not an absolute picture latency limit.
+        let max_latency_pictures =
+            i32::from(max_num_reorder_pics) + i32::from(max_latency_increase_plus1) - 1;
+        let pic_over_max_latency = self
+            .pictures()
+            .find(|pic| pic.needed_for_output && pic.pic_latency_cnt >= max_latency_pictures);
         let max_dec_pic_buffering =
             usize::from(sps.max_dec_pic_buffering_minus1[usize::from(highest_tid)]) + 1;
 
@@ -182,9 +186,13 @@ impl<T: Clone> Dpb<T> {
         let max_num_reorder_pics = sps.max_num_reorder_pics[usize::from(highest_tid)];
         let max_latency_increase_plus1 = sps.max_latency_increase_plus1[usize::from(highest_tid)];
 
-        let pic_over_max_latency = self.pictures().find(|pic| {
-            pic.needed_for_output && pic.pic_latency_cnt >= i32::from(max_latency_increase_plus1)
-        });
+        // H.265 7.4.3.2.1: the signalled increase is relative to the
+        // reordering allowance, not an absolute picture latency limit.
+        let max_latency_pictures =
+            i32::from(max_num_reorder_pics) + i32::from(max_latency_increase_plus1) - 1;
+        let pic_over_max_latency = self
+            .pictures()
+            .find(|pic| pic.needed_for_output && pic.pic_latency_cnt >= max_latency_pictures);
 
         num_needed_for_output > max_num_reorder_pics.into()
             || (max_latency_increase_plus1 != 0 && pic_over_max_latency.is_some())
