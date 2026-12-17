@@ -459,10 +459,33 @@ where
                      * next frame */
                     self.submit_frame(timestamp)?;
                 }
+                let show_existing_frame = frame_header.show_existing_frame;
                 self.decode_frame_header(frame_header, timestamp, alloc_cb)?;
+                // Show-existing headers have no tile groups. A key-frame
+                // presentation can refresh every reference slot immediately.
+                if show_existing_frame {
+                    self.submit_frame(timestamp)?;
+                }
             }
             ParsedObu::TileGroup(tile_group) => {
+                let last_tile = match self.codec.current_pic.as_ref() {
+                    Some(CurrentPicState::RegularFrame { header, .. }) => {
+                        header.tile_info.tile_cols * header.tile_info.tile_rows - 1
+                    }
+                    _ => {
+                        return Err(DecodeError::DecoderError(anyhow!(
+                            "Broken stream: cannot decode a tile group without a regular frame"
+                        )))
+                    }
+                };
+                let picture_complete = tile_group.tg_end == last_tile;
                 self.decode_tile_group(tile_group)?;
+                // Parsing the next frame header reads the parser's reference
+                // state. Refresh it as soon as this picture's final tile is
+                // queued, before that next header can inherit stale state.
+                if picture_complete {
+                    self.submit_frame(timestamp)?;
+                }
             }
             ParsedObu::Frame(frame) => {
                 let stream_info =
