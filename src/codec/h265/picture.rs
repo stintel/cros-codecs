@@ -34,6 +34,7 @@ pub struct PictureData {
     pub pic_latency_cnt: i32,
     pub needed_for_output: bool,
     pub short_term_ref_pic_set_size_bits: u32,
+    pub long_term_ref_pic_set_size_bits: u32,
 }
 
 impl PictureData {
@@ -134,6 +135,7 @@ impl PictureData {
             pic_latency_cnt: 0,
             needed_for_output: false,
             short_term_ref_pic_set_size_bits: hdr.st_rps_bits,
+            long_term_ref_pic_set_size_bits: hdr.lt_rps_bits,
         }
     }
 

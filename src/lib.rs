@@ -27,7 +27,7 @@ pub mod codec;
 pub mod backend;
 #[cfg(feature = "backend")]
 pub mod c2_wrapper;
-#[cfg(feature = "backend")]
+#[cfg(feature = "stateless")]
 pub mod decoder;
 #[cfg(feature = "v4l2")]
 pub mod device;
@@ -35,9 +35,9 @@ pub mod device;
 pub mod encoder;
 #[cfg(feature = "backend")]
 pub mod image_processing;
-#[cfg(feature = "backend")]
+#[cfg(any(feature = "backend", test))]
 pub mod utils;
-#[cfg(feature = "backend")]
+#[cfg(feature = "stateless")]
 pub mod video_frame;
 
 use std::str::FromStr;
@@ -202,6 +202,10 @@ pub enum DecodedFormat {
     I420,
     /// One Y and one interleaved UV plane, 4:2:0 sampling, 8 bits per sample.
     NV12,
+    /// One packed 10-bit Y plane and one packed 10-bit interleaved UV plane, 4:2:0 sampling.
+    ///
+    /// Four components are packed into five bytes in little-endian order without padding.
+    NV15,
     /// Y, U and V planes, 4:2:2 sampling, 8 bits per sample.
     I422,
     /// Y, U and V planes, 4:4:4 sampling, 8 bits per sample.
@@ -232,6 +236,7 @@ impl FromStr for DecodedFormat {
             "i422" | "I422" => Ok(DecodedFormat::I422),
             "i444" | "I444" => Ok(DecodedFormat::I444),
             "nv12" | "NV12" => Ok(DecodedFormat::NV12),
+            "nv15" | "NV15" => Ok(DecodedFormat::NV15),
             "i010" | "I010" => Ok(DecodedFormat::I010),
             "i012" | "I012" => Ok(DecodedFormat::I012),
             "i210" | "I210" => Ok(DecodedFormat::I210),
@@ -240,7 +245,7 @@ impl FromStr for DecodedFormat {
             "i412" | "I412" => Ok(DecodedFormat::I412),
             "mm21" | "MM21" => Ok(DecodedFormat::MM21),
             _ => Err("unrecognized output format. \
-                Valid values: i420, nv12, i422, i444, i010, i012, i210, i212, i410, i412, mm21"),
+                Valid values: i420, nv12, nv15, i422, i444, i010, i012, i210, i212, i410, i412, mm21"),
         }
     }
 }
@@ -250,6 +255,7 @@ impl From<Fourcc> for DecodedFormat {
         match fourcc.to_string().as_str() {
             "I420" => DecodedFormat::I420,
             "NV12" | "NM12" => DecodedFormat::NV12,
+            "NV15" => DecodedFormat::NV15,
             "MM21" => DecodedFormat::MM21,
             _ => todo!("Fourcc {} not yet supported", fourcc),
         }
@@ -261,6 +267,7 @@ impl From<DecodedFormat> for Fourcc {
         match format {
             DecodedFormat::I420 => Fourcc::from(b"I420"),
             DecodedFormat::NV12 => Fourcc::from(b"NV12"),
+            DecodedFormat::NV15 => Fourcc::from(b"NV15"),
             DecodedFormat::MM21 => Fourcc::from(b"MM21"),
             _ => todo!(),
         }
@@ -394,6 +401,10 @@ pub fn decoded_frame_size(format: DecodedFormat, width: usize, height: usize) ->
 
             u_size + uv_size
         }
+        DecodedFormat::NV15 => {
+            let pitch = width.div_ceil(4) * 5;
+            pitch * (height + height.div_ceil(2))
+        }
         DecodedFormat::I422 => {
             let u_size = width * height;
             // U and V planes need to be aligned to 2.
@@ -427,6 +438,10 @@ pub enum BlockingMode {
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
+    use super::decoded_frame_size;
+    use super::DecodedFormat;
     use super::Fourcc;
 
     const NV12_FOURCC: u32 = 0x3231564E;
@@ -455,5 +470,20 @@ mod tests {
     fn fourcc_debug() {
         let fourcc = Fourcc::from(NV12_FOURCC);
         assert_eq!(format!("{:?}", fourcc), "0x3231564e (NV12)");
+    }
+
+    #[test]
+    fn nv15_round_trips_exact_fourcc() {
+        let parsed = DecodedFormat::from_str("NV15").expect("NV15 is a decoded format");
+        let fourcc = Fourcc::from(parsed);
+
+        assert_eq!(fourcc.to_string(), "NV15");
+        assert_eq!(DecodedFormat::from(fourcc), DecodedFormat::NV15);
+    }
+
+    #[test]
+    fn nv15_frame_size_accounts_for_packed_groups() {
+        assert_eq!(decoded_frame_size(DecodedFormat::NV15, 4, 4), 30);
+        assert_eq!(decoded_frame_size(DecodedFormat::NV15, 5, 3), 50);
     }
 }

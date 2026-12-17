@@ -161,6 +161,21 @@ impl<T> RefPicSet<T>
 where
     T: Clone,
 {
+    /// Returns short-term references before the current picture in RPS order.
+    pub fn short_term_current_before(&self) -> &[Option<DpbEntry<T>>] {
+        &self.ref_pic_set_st_curr_before[..self.num_poc_st_curr_before]
+    }
+
+    /// Returns short-term references after the current picture in RPS order.
+    pub fn short_term_current_after(&self) -> &[Option<DpbEntry<T>>] {
+        &self.ref_pic_set_st_curr_after[..self.num_poc_st_curr_after]
+    }
+
+    /// Returns long-term references used by the current picture in RPS order.
+    pub fn long_term_current(&self) -> &[Option<DpbEntry<T>>] {
+        &self.ref_pic_set_lt_curr[..self.num_poc_lt_curr]
+    }
+
     // See 8.3.4.
     // Builds the reference picture list for `hdr` for P and B slices.
     fn build_ref_pic_lists(
@@ -1216,7 +1231,7 @@ where
         self.backend.stream_info()
     }
 
-    fn poll_fd(&self) -> BorrowedFd {
+    fn poll_fd(&self) -> BorrowedFd<'_> {
         self.epoll_fd.0.as_fd()
     }
 }

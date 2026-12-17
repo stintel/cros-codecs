@@ -9,12 +9,12 @@ use std::rc::Rc;
 #[cfg(feature = "v4l2")]
 use std::sync::Arc;
 
-use crate::utils::align_up;
 use crate::DecodedFormat;
 use crate::EncodedFormat;
 use crate::Fourcc;
 use crate::Resolution;
 
+#[cfg(any(feature = "vaapi", feature = "v4l2"))]
 pub mod frame_pool;
 #[cfg(feature = "backend")]
 pub mod gbm_video_frame;
@@ -40,6 +40,18 @@ pub const Y_PLANE: usize = 0;
 pub const UV_PLANE: usize = 1;
 pub const U_PLANE: usize = 1;
 pub const V_PLANE: usize = 2;
+
+fn align_up<T>(x: T, alignment: T) -> T
+where
+    T: std::ops::Add<Output = T>
+        + std::ops::Sub<Output = T>
+        + std::ops::Div<Output = T>
+        + std::ops::Mul<Output = T>
+        + From<u8>
+        + Copy,
+{
+    ((x + alignment - T::from(1)) / alignment) * alignment
+}
 
 // RAII wrappers for video memory mappings. The Drop method should implement any necessary
 // munmap()'ing and cache flushing.
@@ -134,7 +146,7 @@ pub trait VideoFrame: Send + Sync + Sized + Debug + 'static {
             | DecodedFormat::I212
             | DecodedFormat::I410
             | DecodedFormat::I412 => 3,
-            DecodedFormat::NV12 | DecodedFormat::MM21 => 2,
+            DecodedFormat::NV12 | DecodedFormat::NV15 | DecodedFormat::MM21 => 2,
         }
     }
 
@@ -147,6 +159,7 @@ pub trait VideoFrame: Send + Sync + Sized + Debug + 'static {
                 ret.push(match self.decoded_format().unwrap() {
                     DecodedFormat::I420
                     | DecodedFormat::NV12
+                    | DecodedFormat::NV15
                     | DecodedFormat::I422
                     | DecodedFormat::I010
                     | DecodedFormat::I012
@@ -175,6 +188,7 @@ pub trait VideoFrame: Send + Sync + Sized + Debug + 'static {
                 ret.push(match self.decoded_format().unwrap() {
                     DecodedFormat::I420
                     | DecodedFormat::NV12
+                    | DecodedFormat::NV15
                     | DecodedFormat::I010
                     | DecodedFormat::I012
                     | DecodedFormat::MM21 => {
@@ -210,7 +224,7 @@ pub trait VideoFrame: Send + Sync + Sized + Debug + 'static {
                     | DecodedFormat::I212
                     | DecodedFormat::I410
                     | DecodedFormat::I412 => 2,
-                    DecodedFormat::NV12 | DecodedFormat::MM21 => {
+                    DecodedFormat::NV12 | DecodedFormat::NV15 | DecodedFormat::MM21 => {
                         if plane_idx == 0 {
                             1
                         } else {
@@ -240,10 +254,13 @@ pub trait VideoFrame: Send + Sync + Sized + Debug + 'static {
         let plane_size = self.get_plane_size();
 
         for plane in 0..self.num_planes() {
-            let minimum_pitch =
+            let minimum_pitch = if self.decoded_format()? == DecodedFormat::NV15 {
+                self.resolution().width.div_ceil(4) as usize * 5
+            } else {
                 align_up(self.resolution().width as usize, horizontal_subsampling[plane])
                     * bytes_per_element[plane]
-                    / horizontal_subsampling[plane];
+                    / horizontal_subsampling[plane]
+            };
             if plane_pitch[plane] < minimum_pitch {
                 return Err(
                     "Pitch of plane {plane} is insufficient to accomodate format!".to_string()

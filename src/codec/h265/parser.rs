@@ -1719,6 +1719,8 @@ pub struct SliceHeader {
     pub curr_rps_idx: u8,
     /// Number of bits taken by st_ref_pic_set minus Emulation Prevention Bytes.
     pub st_rps_bits: u32,
+    /// Number of bits taken by the long-term RPS minus Emulation Prevention Bytes.
+    pub lt_rps_bits: u32,
 }
 
 impl Default for SliceHeader {
@@ -1777,6 +1779,7 @@ impl Default for SliceHeader {
             n_emulation_prevention_bytes: Default::default(),
             curr_rps_idx: Default::default(),
             st_rps_bits: Default::default(),
+            lt_rps_bits: Default::default(),
         }
     }
 }
@@ -1810,6 +1813,7 @@ impl<'a> Slice<'a> {
             let n_emulation_prevention_bytes = self.header.n_emulation_prevention_bytes;
             let curr_rps_idx = self.header.curr_rps_idx;
             let st_rps_bits = self.header.st_rps_bits;
+            let lt_rps_bits = self.header.lt_rps_bits;
 
             self.header = header;
 
@@ -1825,6 +1829,7 @@ impl<'a> Slice<'a> {
             self.header.n_emulation_prevention_bytes = n_emulation_prevention_bytes;
             self.header.curr_rps_idx = curr_rps_idx;
             self.header.st_rps_bits = st_rps_bits;
+            self.header.lt_rps_bits = lt_rps_bits;
 
             Ok(())
         }
@@ -3839,6 +3844,9 @@ impl Parser {
                 }
 
                 if sps.long_term_ref_pics_present_flag {
+                    let epb_before = r.num_epb();
+                    let bits_left_before = r.num_bits_left();
+
                     if sps.num_long_term_ref_pics_sps > 0 {
                         hdr.num_long_term_sps =
                             r.read_ue_max(u32::from(sps.num_long_term_ref_pics_sps))?;
@@ -3900,6 +3908,10 @@ impl Parser {
                             hdr.delta_poc_msb_cycle_lt[i] += hdr.delta_poc_msb_cycle_lt[i - 1];
                         }
                     }
+
+                    hdr.lt_rps_bits = ((bits_left_before - r.num_bits_left())
+                        - 8 * (r.num_epb() - epb_before))
+                        as u32;
                 }
 
                 if sps.temporal_mvp_enabled_flag {
