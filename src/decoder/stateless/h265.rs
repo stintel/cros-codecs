@@ -25,6 +25,7 @@ use crate::codec::h265::parser::Pps;
 use crate::codec::h265::parser::ShortTermRefPicSet;
 use crate::codec::h265::parser::Slice;
 use crate::codec::h265::parser::SliceHeader;
+use crate::codec::h265::parser::SliceType;
 use crate::codec::h265::parser::Sps;
 use crate::codec::h265::picture::PictureData;
 use crate::codec::h265::picture::Reference;
@@ -44,6 +45,15 @@ use crate::decoder::StreamInfo;
 use crate::Resolution;
 
 const MAX_DPB_SIZE: usize = 16;
+
+fn should_discard_picture_while_awaiting_recovery(
+    first_picture_after_eos: bool,
+    nalu_type: NaluType,
+    slice_type: SliceType,
+) -> bool {
+    first_picture_after_eos && !nalu_type.is_irap() && slice_type != SliceType::I
+}
+
 /// Stateless backend methods specific to H.265.
 pub trait StatelessH265DecoderBackend:
     StatelessDecoderBackend + StatelessDecoderBackendPicture<H265>
@@ -846,6 +856,18 @@ where
         slice: &Slice,
         alloc_cb: &mut dyn FnMut() -> Option<<B::Handle as DecodedHandle>::Frame>,
     ) -> Result<Option<CurrentPicState<B::Handle, B::Picture>>, DecodeError> {
+        if should_discard_picture_while_awaiting_recovery(
+            self.codec.first_picture_after_eos,
+            slice.nalu.header.type_,
+            slice.header.type_,
+        ) {
+            log::debug!(
+                "Dropping {:?} {:?} picture while waiting for an independently decodable recovery picture",
+                slice.nalu.header.type_,
+                slice.header.type_
+            );
+            return Ok(None);
+        }
         self.update_current_set_ids(slice.header.pic_parameter_set_id)?;
         self.renegotiate_if_needed(RenegotiationType::CurrentSps)?;
         // We renegotiated and must return the NALU and wait.
@@ -1241,8 +1263,12 @@ pub mod tests {
     use crate::bitstream_utils::NalIterator;
     use crate::codec::h265::dpb::DpbEntry;
     use crate::codec::h265::parser::Nalu;
+    use crate::codec::h265::parser::NaluType;
+    use crate::codec::h265::parser::SliceType;
     use crate::codec::h265::picture::PictureData;
-    use crate::decoder::stateless::h265::{RefPicSet, H265};
+    use crate::decoder::stateless::h265::{
+        should_discard_picture_while_awaiting_recovery, RefPicSet, H265,
+    };
     use crate::decoder::stateless::tests::test_decode_stream;
     use crate::decoder::stateless::tests::TestStream;
     use crate::decoder::stateless::StatelessDecoder;
@@ -1295,6 +1321,35 @@ pub mod tests {
         assert!(references.ref_pic_set_lt_foll.iter().all(Option::is_none));
         assert_eq!(Rc::strong_count(&short_term), 1);
         assert_eq!(Rc::strong_count(&long_term), 1);
+    }
+
+    #[test]
+    fn decoder_reset_discards_inter_pictures_until_an_independent_picture() {
+        assert!(should_discard_picture_while_awaiting_recovery(
+            true,
+            NaluType::TrailR,
+            SliceType::P,
+        ));
+        assert!(should_discard_picture_while_awaiting_recovery(
+            true,
+            NaluType::TrailR,
+            SliceType::B,
+        ));
+        assert!(!should_discard_picture_while_awaiting_recovery(
+            true,
+            NaluType::TrailR,
+            SliceType::I,
+        ));
+        assert!(!should_discard_picture_while_awaiting_recovery(
+            true,
+            NaluType::CraNut,
+            SliceType::P,
+        ));
+        assert!(!should_discard_picture_while_awaiting_recovery(
+            false,
+            NaluType::TrailR,
+            SliceType::P,
+        ));
     }
 
     /// A 64x64 progressive byte-stream encoded I-frame to make it easier to
