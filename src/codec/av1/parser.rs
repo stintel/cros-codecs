@@ -2187,12 +2187,12 @@ impl Parser {
     /// header, so we must save them now, as they will not be parsed from the
     /// bitstream. We also save some internal parser state which will be useful
     /// later.
-    fn load_reference_frame(&self, fh: &mut FrameHeaderObu) -> Result<(), String> {
+    fn load_reference_frame(&mut self, fh: &mut FrameHeaderObu) -> Result<(), String> {
         let rf = &self.ref_info[fh.frame_to_show_map_idx as usize];
 
         // Section 6.8.1: It is a requirement of bitstream conformance that a
         // sequence header OBU has been received before a frame header OBU.
-        let seq = self.sequence()?;
+        let film_grain_params_present = self.sequence()?.film_grain_params_present;
 
         /* at least save the sizes and for both kf and non-kf */
         fh.frame_type = rf.ref_frame_type;
@@ -2205,13 +2205,18 @@ impl Parser {
         /* Save into the frame header */
         if fh.frame_type == FrameType::KeyFrame {
             fh.current_frame_id = rf.ref_frame_id;
+            fh.order_hint = rf.ref_order_hint;
             /* We don't keep track of sequence information at the frame level */
             fh.mi_cols = rf.ref_mi_cols;
             fh.mi_rows = rf.ref_mi_rows;
+            // ref_frame_update saves the parser's current geometry. Showing
+            // an older key frame must restore it before refreshing all slots.
+            self.mi_cols = rf.ref_mi_cols;
+            self.mi_rows = rf.ref_mi_rows;
             /* The accelerator is keeping track of CDF values, so that is skipped too */
             fh.global_motion_params = rf.global_motion_params.clone();
 
-            if seq.film_grain_params_present {
+            if film_grain_params_present {
                 fh.film_grain_params = rf.film_grain_params.clone();
             }
             fh.loop_filter_params = rf.loop_filter_params.clone();
@@ -4055,8 +4060,104 @@ mod tests {
     use crate::bitstream_utils::IvfIterator;
     use crate::codec::av1::parser::{ObuAction, Parser, StreamFormat};
 
-    use super::{FrameHeaderObu, ObuType, ReferenceFrameType, WarpModelType, PRIMARY_REF_NONE};
+    use super::{
+        FrameHeaderObu, FrameType, Obu, ObuHeader, ObuType, ReferenceFrameType, SequenceHeaderObu,
+        WarpModelType, NUM_REF_FRAMES, PRIMARY_REF_NONE,
+    };
     use crate::codec::av1::reader::Reader;
+    use std::borrow::Cow;
+    use std::rc::Rc;
+
+    fn show_existing_hidden_key() -> (Parser, FrameHeaderObu) {
+        let mut parser = Parser::default();
+        parser.sequence_header = Some(Rc::new(SequenceHeaderObu {
+            enable_order_hint: true,
+            order_hint_bits: 8,
+            ..Default::default()
+        }));
+        let mut hidden_key = FrameHeaderObu {
+            frame_type: FrameType::KeyFrame,
+            showable_frame: true,
+            refresh_frame_flags: 1 << 3,
+            order_hint: 200,
+            upscaled_width: 320,
+            frame_width: 320,
+            frame_height: 240,
+            render_width: 320,
+            render_height: 240,
+            ..Default::default()
+        };
+        parser.compute_image_size(&mut hidden_key);
+        parser.ref_frame_update(&hidden_key).unwrap();
+
+        // A different picture was decoded after the hidden key. Its current
+        // geometry must not overwrite the key when that key is later shown.
+        parser.compute_image_size(&mut FrameHeaderObu {
+            frame_width: 1920,
+            frame_height: 1080,
+            ..Default::default()
+        });
+
+        // show_existing_frame=1, frame_to_show_map_idx=3, trailing one bit.
+        let obu = Obu {
+            header: ObuHeader { obu_type: ObuType::FrameHeader, ..Default::default() },
+            data: Cow::Borrowed(&[0xb8]),
+            bytes_used: 2,
+        };
+        let shown = parser.parse_frame_header_obu(&obu).unwrap();
+        (parser, shown)
+    }
+
+    #[test]
+    fn show_existing_key_restores_order_hint_before_refreshing_references() {
+        let (mut parser, shown) = show_existing_hidden_key();
+        assert!(shown.show_existing_frame);
+        assert_eq!(shown.refresh_frame_flags, (1 << NUM_REF_FRAMES) - 1);
+        assert_eq!(shown.order_hint, 200);
+
+        parser.ref_frame_update(&shown).unwrap();
+        for reference in &parser.ref_info {
+            assert_eq!(reference.ref_order_hint, 200);
+        }
+    }
+
+    #[test]
+    fn show_existing_key_restores_parser_geometry_before_refreshing_references() {
+        let (mut parser, shown) = show_existing_hidden_key();
+        assert_eq!((shown.mi_cols, shown.mi_rows), (80, 60));
+        assert_eq!((parser.mi_cols, parser.mi_rows), (80, 60));
+
+        parser.ref_frame_update(&shown).unwrap();
+        for reference in &parser.ref_info {
+            assert_eq!((reference.ref_mi_cols, reference.ref_mi_rows), (80, 60));
+        }
+    }
+
+    #[test]
+    fn show_existing_key_preserves_skip_mode_reference_selection() {
+        let (mut parser, shown) = show_existing_hidden_key();
+        parser.ref_frame_update(&shown).unwrap();
+        // A hidden future picture supplies the backward reference for an
+        // inter frame presented immediately after the key.
+        parser
+            .ref_frame_update(&FrameHeaderObu {
+                frame_type: FrameType::InterFrame,
+                refresh_frame_flags: 1 << 4,
+                order_hint: 205,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut inter = FrameHeaderObu {
+            frame_type: FrameType::InterFrame,
+            reference_select: true,
+            order_hint: 201,
+            ref_frame_idx: [0, 1, 2, 3, 4, 5, 6],
+            ..Default::default()
+        };
+        parser.parse_skip_mode_params(&mut Reader::new(&[0x80]), &mut inter, true, 8).unwrap();
+        assert!(inter.skip_mode_present);
+        assert_eq!(inter.skip_mode_frame, [1, 5]);
+    }
 
     #[test]
     fn independent_global_motion_initializes_every_affine_predictor() {
