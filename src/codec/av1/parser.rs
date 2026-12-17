@@ -2901,19 +2901,22 @@ impl Parser {
 
         let (div_shift, div_factor) = helpers::resolve_divisor(warp_params[2])?;
 
-        let v = i64::from(warp_params[4] << WARPEDMODEL_PREC_BITS);
-        let v = (v * i64::from(div_factor)) as i32;
-        let gamma0 = helpers::clip3(-32678, 32767, helpers::round2signed(v, div_shift)?);
-
-        let w = warp_params[3] * warp_params[4];
-
-        let delta0 = helpers::clip3(
-            -32768,
-            32767,
-            warp_params[5]
-                - helpers::round2signed(w * div_factor, div_shift)?
-                - (1 << WARPEDMODEL_PREC_BITS),
-        );
+        // These products exceed 32 bits even for small, valid affine
+        // transforms. Round the full product before clipping to the signed
+        // 16-bit shear range used by the specification.
+        let round_product = |value: i64| {
+            if div_shift == 0 {
+                value
+            } else {
+                ((value.abs() + (1_i64 << (div_shift - 1))) >> div_shift) * value.signum()
+            }
+        };
+        let v = (i64::from(warp_params[4]) << WARPEDMODEL_PREC_BITS) * i64::from(div_factor);
+        let gamma0 = round_product(v).clamp(-32768, 32767) as i32;
+        let w = i64::from(warp_params[3]) * i64::from(warp_params[4]) * i64::from(div_factor);
+        let delta0 =
+            (i64::from(warp_params[5]) - round_product(w) - (1_i64 << WARPEDMODEL_PREC_BITS))
+                .clamp(-32768, 32767) as i32;
 
         let alpha =
             helpers::round2signed(alpha0, WARP_PARAM_REDUCE_BITS)? << WARP_PARAM_REDUCE_BITS;
@@ -4075,6 +4078,16 @@ mod tests {
             assert_eq!(motion.gm_params[reference], [0, 0, 1 << 16, 0, 0, 1 << 16]);
             assert!(motion.warp_valid[reference]);
         }
+    }
+
+    #[test]
+    fn global_motion_shear_keeps_small_rotation_products_wide() {
+        assert!(Parser::setup_shear(&[0, 0, 1 << 16, 1000, -1000, 1 << 16]).unwrap());
+    }
+
+    #[test]
+    fn global_motion_shear_rejects_a_large_vertical_component() {
+        assert!(!Parser::setup_shear(&[0, 0, 1 << 16, 0, 20_000, 1 << 16]).unwrap());
     }
 
     /// Same as test-25fps.av1.ivf from Chromium
