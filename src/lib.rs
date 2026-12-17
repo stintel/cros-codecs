@@ -29,7 +29,7 @@ pub mod backend;
 pub mod c2_wrapper;
 #[cfg(feature = "stateless")]
 pub mod decoder;
-#[cfg(feature = "v4l2")]
+#[cfg(any(feature = "v4l2", feature = "v4l2-controls"))]
 pub mod device;
 #[cfg(feature = "backend")]
 pub mod encoder;
@@ -44,7 +44,7 @@ use std::str::FromStr;
 
 #[cfg(feature = "vaapi")]
 pub use libva;
-#[cfg(feature = "v4l2")]
+#[cfg(any(feature = "v4l2", feature = "v4l2-controls"))]
 pub use v4l2r;
 
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]

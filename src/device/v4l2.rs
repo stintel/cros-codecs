@@ -2,5 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#[cfg(feature = "v4l2-controls")]
+#[path = "v4l2/stateless/controls/av1.rs"]
+pub mod av1_controls;
+#[cfg(feature = "v4l2")]
 pub mod stateless;
+#[cfg(feature = "v4l2")]
 pub mod utils;
